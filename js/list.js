@@ -97,8 +97,8 @@ async function _load() {
   if (br)  q = q.eq('branch', br);
   if (pr)  q = q.gte('created_at', pr);
 
-  const { data, error } = await q;
-  if (error) { tbody.innerHTML = '<tr><td colspan="8" class="error">' + escapeHTML(window.ngErrorText ? window.ngErrorText(error, '') : error.message) + '</td></tr>'; return; }
+  const { data, error, status } = await q;
+  if (error) { tbody.innerHTML = '<tr><td colspan="8" class="error">' + escapeHTML(window.ngErrorText ? window.ngErrorText(error, '', status) : error.message) + '</td></tr>'; return; }
   allRows = data || [];
   $('count').textContent = '검색 결과 ' + allRows.length + '건';
 

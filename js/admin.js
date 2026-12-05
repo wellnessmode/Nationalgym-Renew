@@ -72,13 +72,13 @@ async function refreshTemplate() {
   const branch = $('branch').value;
   $('tpl-info').textContent = '약관 정보 조회 중...';
   // 1순위: 해당 지점 전용 활성 약관, 2순위: 공통(branch IS NULL) 활성 약관
-  const { data, error } = await sb.from('contract_templates')
+  const { data, error, status } = await sb.from('contract_templates')
     .select('id,version,title,effective_from,branch')
     .eq('contract_type', type).eq('is_active', true)
     .or('branch.eq.' + branch + ',branch.is.null')
     .order('branch', { ascending: false, nullsFirst: false })   // 지점 일치(non-null) 먼저
     .order('effective_from', { ascending: false }).limit(1);
-  if (error) { $('tpl-info').textContent = window.ngErrorText ? window.ngErrorText(error, '약관 조회 오류: ') : '약관 조회 오류: ' + error.message; activeTemplate = null; return; }
+  if (error) { $('tpl-info').textContent = window.ngErrorText ? window.ngErrorText(error, '약관 조회 오류: ', status) : '약관 조회 오류: ' + error.message; activeTemplate = null; return; }
   if (!data || !data.length) { $('tpl-info').textContent = '활성 약관 없음. supabase_schema.sql 의 시드를 실행하세요.'; activeTemplate = null; return; }
   activeTemplate = data[0];
   const scope = activeTemplate.branch
@@ -426,9 +426,9 @@ $('btn-create').onclick = async () => {
   };
 
   $('btn-create').disabled = true; $('btn-create').textContent = '생성 중...';
-  const { data: ins, error } = await sb.from('contracts').insert(payload).select().single();
+  const { data: ins, error, status } = await sb.from('contracts').insert(payload).select().single();
   $('btn-create').disabled = false; $('btn-create').textContent = '서명 링크 생성';
-  if (error) { $('err').textContent = window.ngErrorText ? window.ngErrorText(error, '저장 실패: ') : '저장 실패: ' + error.message; return; }
+  if (error) { $('err').textContent = window.ngErrorText ? window.ngErrorText(error, '저장 실패: ', status) : '저장 실패: ' + error.message; return; }
 
   await sb.from('contract_audit_log').insert([
     { contract_id: ins.id, event_type: 'created' },
