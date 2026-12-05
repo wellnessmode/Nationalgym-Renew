@@ -1161,6 +1161,66 @@ update public.contract_templates set is_active = false
  );
 
 -- ===========================================================================
+-- keep-alive 쓰기 핑 (선택 기능, 2026-12-05)
+--   Supabase 무료 플랜은 "최근 1주일 DB 활동이 충분하지 않은" 프로젝트를 자동 정지한다
+--   (2026-12-05 실제 발생: 11일간 발송이 없어 정지 → 직원 로그인 불가).
+--   GitHub Actions(.github/workflows/supabase-keepalive.yml)가 3시간마다 이 함수를 불러
+--   1행을 갱신한다 = 실제 쓰기 트랜잭션. 이 함수가 없어도 keep-alive 는 읽기만으로
+--   동작하며(404 → 건너뜀), 설치하면 활동 근거가 하나 더 생긴다.
+--   개인정보 없음 · 행은 항상 1개(id=1)라 테이블이 커지지 않음.
+--   확인: 대시보드 Table Editor > ops_keepalive.last_ping_at 이 최근 시각이면 핑이 살아있는 것.
+-- ===========================================================================
+create table if not exists public.ops_keepalive (
+  id            int primary key default 1 check (id = 1),
+  last_ping_at  timestamptz not null default now(),
+  ping_count    bigint not null default 0
+);
+-- RLS 켜고 정책은 두지 않는다 = anon/직원은 테이블에 직접 접근 불가, 아래 함수로만 갱신.
+alter table public.ops_keepalive enable row level security;
+
+create or replace function public.keepalive_ping()
+returns json
+language plpgsql
+security definer
+set search_path = public
+as $func$
+declare
+  v_at timestamptz;
+  v_n  bigint;
+begin
+  insert into public.ops_keepalive as k (id, last_ping_at, ping_count)
+  values (1, now(), 1)
+  on conflict (id) do update
+    set last_ping_at = now(), ping_count = k.ping_count + 1
+  returning k.last_ping_at, k.ping_count into v_at, v_n;
+  return json_build_object('ok', true, 'at', v_at, 'count', v_n);
+end;
+$func$;
+revoke execute on function public.keepalive_ping() from public;
+grant  execute on function public.keepalive_ping() to anon, authenticated;
+
+-- 상태 조회(읽기 전용): 마지막 핑이 언제였는지. "핑 장치가 조용히 멈췄는지" 감시용.
+--   age_hours 가 12 를 넘으면 GitHub 예약 실행이 멈춘 것(60일 무커밋 자동 비활성화 등).
+create or replace function public.keepalive_status()
+returns json
+language sql
+stable
+security definer
+set search_path = public
+as $func$
+  select coalesce(
+    (select json_build_object(
+              'installed',    true,
+              'last_ping_at', k.last_ping_at,
+              'ping_count',   k.ping_count,
+              'age_hours',    round((extract(epoch from (now() - k.last_ping_at)) / 3600)::numeric, 1))
+       from public.ops_keepalive k where k.id = 1),
+    json_build_object('installed', true, 'last_ping_at', null, 'ping_count', 0, 'age_hours', null));
+$func$;
+revoke execute on function public.keepalive_status() from public;
+grant  execute on function public.keepalive_status() to anon, authenticated;
+
+-- ===========================================================================
 -- 구 지점키 → 신 지점키 마이그레이션 (2026-06-22 지점명 변경 반영)
 --   branch 는 immutable 트리거 차단 대상이 아니므로 서명완료 계약도 안전하게 갱신.
 --   idempotent: 재실행 시 매칭 0건. 지점별 RLS 가 구키 계약을 놓치지 않도록 필수.

@@ -61,6 +61,13 @@
   - **§5 분납(분할 납입) — 전 약관 4종**: 총액·전체회차 기준 계약 성립 / 미납 시 잔여 회차 보류 / 환급은 §3 환불 규정
   - **§6 패밀리세션(2인 합산 50회) — PT 약관만**(combo·golf 제외, PT 회차 상품 전용): 각자 최소 10회 이상 이용 조건의 할인 / 본인만 수강 / 한 명 30회 도달 시 상대가 10회 미달이면 30회 초과분 보류 / 조건 미충족 종료 시 **이용 회차를 개인 30회권 회당 단가로 계산하고 잔액 현금 환불**(추가 청구·추가 회차 없음) / 회차 이전은 양측 10회 이상 후. 이 정산식은 대표가 직접 방향 잡음(센터 무손실 + 계산 단순 + 회원 기분 상하지 않게) — 30회권 단가가 패밀리 단가보다 높아 손실이 없고, 회원은 개인 정가 이하만 부담. 근거·수치 `docs/PT-패밀리세션-분납-계약검토.md`
 - **분납 발송 UI (admin)**: **☑ 분납 계약(2회)** 체크 → 1·2차 금액(50/50 자동 제안)·일자(1차=오늘, 2차=1차+1개월 자동). **총 결제금액이 바뀌는 모든 경로**(상품 선택·직접 입력 항목 금액, 총액 직접 입력)에서 `syncInstallment()` 가 재계산하고 **비고란에 실시간 기재**(+미리보기). 1차를 고치면 2차가 자동으로 맞춰져 합계는 항상 총액. 무효면 비고에 안 쓰고 경고 표시. 해제/무효 시 `[분납]` 줄이 있을 때만 비고를 건드려 직원 비고·줄바꿈 보존. 카톡 발송문에 분납 일정 1줄. 원칙: 첫 결제 시 총액 기준 계약서 1건, 2회까지(3회↑=할부거래법 → 카드할부 안내), 비고에 별도 정산식 금지(§5가 규정). 순수 함수는 admin.js `installment-pure-start/end` 마커 사이(node 테스트용, DOM 스텁 12 시나리오 통과). 기준 문서 `docs/분납-계약-기준.md`. (매니저 검토문서의 **환불조항 개정은 대표 지시로 미채택** — 현행 §3 유지)
+- **2026-12-05 장애 — Supabase 무료 플랜 자동 정지**: 11/24 09:15 이후 11.4일간 발송·열람·서명이 0건이자 프로젝트가 자동 일시정지 → 직원 로그인 화면에 `Load failed`(정지 시 호스트 이름이 사라져 DNS 실패; 비밀번호 오류와 구분 안 됨). 대표가 대시보드에서 Restore 하여 복구. 정지 기준은 "7일간 0건"이 아니라 **"최근 1주일 DB 활동량이 충분한가"**(수치 비공개, 하루 1회 핑으로도 정지된 사례 있음). 정지 경고·통지 메일은 **콘솔 소유 계정(project.renew@nationalgym.kr)** 으로만 감. 복구 가능 기간은 정지 후 1년. 상세·진단 절차는 `.claude/lessons/diagnose-with-data-not-inference.md`
+- **자동 정지 방지(keep-alive)**: `.github/workflows/supabase-keepalive.yml` 이 **3시간마다(하루 8회)** `.github/scripts/supabase-keepalive.sh` 실행 → 공개 anon key 로 DB 읽기 13건(+ `keepalive_ping` 설치 시 쓰기 1건), 하루 약 100건. 비밀값 없음·개인정보 미조회·외부 액션 미사용. 정지(DNS 실패)·장애·키 거부는 실행 "실패"로 표시. `config.js` 나 장치 파일이 main 에서 바뀌면 즉시 1회 자가 점검. 로컬 점검 `bash .github/scripts/supabase-keepalive.sh`.
+  - ⚠ **한계 1 — 60일 규칙**: GitHub 는 public 레포에 60일간 커밋이 없으면 예약 워크플로를 꺼버린다(`disabled_inactivity`). API 로 자기 자신을 다시 켜는 우회는 **GitHub 가 같은 방식의 도구를 약관 위반으로 차단한 전례**가 있어 넣지 않음(이 레포가 운영 사이트를 호스팅하므로 위험 감수 불가). 꺼지면 Actions 탭 > Supabase keep-alive > **Enable workflow** 1회 클릭.
+  - ⚠ **한계 2**: GitHub 예약 실행은 지연·누락될 수 있고 Supabase 기준 수치가 비공개라 "절대 안 꺼진다"는 보장은 유료 플랜뿐. 그래서 필요량보다 훨씬 자주 돌린다.
+  - **선택 기능(SQL 1회)**: `supabase_schema.sql` 의 "keep-alive 쓰기 핑" 블록 = `ops_keepalive` 1행 테이블 + `keepalive_ping()`(쓰기) + `keepalive_status()`(마지막 핑 시각·경과시간 조회). 설치하면 스크립트가 자동으로 쓰기까지 수행하고, `keepalive_status().age_hours` 로 "핑 장치가 조용히 멈췄는지" 감시 가능(12시간 초과 = 예약 실행 중단).
+- **⏰ Supabase legacy API 키 폐기 예정(2027년 초)**: `config.js` 의 `SUPABASE_ANON_KEY` 는 legacy JWT anon key(2026-05-19 발급). Supabase 가 legacy `anon`/`service_role` 키를 "early 2027" 에 폐기한다고 공지(정확한 날짜 미공개, 문서마다 "late 2026" 표기도 잔존). **그 전에 대시보드 Settings > API Keys 에서 publishable 키(`sb_publishable_…`)를 만들어 config.js 값을 교체**해야 로그인·서명이 유지됨(코드 변경은 값 교체뿐, RLS 동일). keep-alive 는 `apikey` 헤더만 쓰므로 새 키에서도 그대로 동작하고, config.js 가 main 에 반영되는 즉시 자가 점검이 돌아 새 키를 검증한다.
+- supabase-js 는 `@supabase/supabase-js@2`(메이저만 고정)로 CDN 로드 중 — 새 2.x 가 배포 없이 자동 적용됨. 2026-07 에 iOS 로그인이 멈추는 2.x 릴리스 전례가 있어 정확한 버전 고정을 검토할 것(미적용).
 - 도입 단계: 직원 파일럿 완료 → 본 도입 진행 중 (docs/도입기획서.md)
 
 ## 보류 항목 (외부 서비스 필요)
@@ -69,6 +76,7 @@
 - SMS OTP 2차 인증 (CoolSMS/NHN, 건당 ~9원)
 - RFC 3161 공인 타임스탬프 (KISA TSA)
 - `config.js` SIGN_BASE_URL 명시 (현재 빈 문자열 — location 기반 fallback 으로 동작 중이라 필수 아님)
+- **legacy anon key → publishable key 교체** (Supabase 2027년 초 폐기 예정 — 운영 상태 참조. 대표가 대시보드에서 새 키 발급 필요)
 
 ## 관련 레포
 

@@ -6,7 +6,10 @@
 
 ## 제약
 
-- 운영 Supabase(fcawftihhpccsqvawbxi)는 이 환경에서 **직접 호출 불가** (네트워크 allowlist → 403 "Host not in allowlist").
+- 운영 Supabase(fcawftihhpccsqvawbxi)는 2026-12-05 부터 이 환경(아이디어검증) 허용 목록에 추가되어 **REST/Auth 호출은 가능**하다(읽기 점검·keep-alive 스크립트 실행용).
+  단 **스키마 변경(DDL)은 여전히 대표가 대시보드 SQL Editor 에서 실행**해야 하고, 변경 전 검증은 아래 로컬 PG 절차로 한다.
+  이 환경의 게이트웨이는 허용된 호스트에도 간헐적으로 502 를 내므로 한 번의 실패를 서버 장애로 단정하지 말 것(재시도·대조군).
+- 컨테이너가 새로 만들어지면 `pguser` 가 없다 → 아래 1번의 `useradd` 부터 다시.
 
 ## 재현 절차 (검증된 방법)
 
