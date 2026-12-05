@@ -40,3 +40,17 @@
 - 복구는 대시보드 `Resume/Restore project` 수동 클릭(수 분). 복구 가능 기간은 정지 후 1년.
 - 정지 전 경고 메일·정지 통지 메일은 **프로젝트 소유 계정(project.renew@nationalgym.kr)** 으로만 간다.
 - 방지 장치: `.github/workflows/supabase-keepalive.yml` (CLAUDE.md 운영 상태 참조).
+
+## 검증 방법 메모 (2026-12-05, 직원 화면 변경 시)
+
+- 순수 함수는 마커(`staff-ops-pure-start/end`, admin.js `installment-pure-start/end`) 사이를 잘라 node 로 테스트한다.
+  마커 줄에는 다른 글자를 붙이지 말 것(붙이면 추출한 코드가 문법 오류가 된다).
+- 화면 동작은 Playwright(Chromium 사전 설치)로 **실제 admin.html/list.html + 실제 supabase-js** 를 띄워 확인한다.
+  `npm pack @supabase/supabase-js@2` 로 받은 UMD 를 CDN 주소에 대신 물려 주고, `*.supabase.co` 와 `api.github.com` 요청은
+  `route` 로 가로채 상황(주소 조회 실패 = 정지, 400 = 틀린 비밀번호, 실행 기록 JSON)을 재현한다.
+  저장된 로그인은 localStorage `sb-<ref>-auth-token` 에 세션 JSON 을 넣어 재현(만료 세션 + 연결 불가면 약 25초 뒤 로그인 창).
+  supabase-js 는 조회 실패 시 몇 초간 자동 재시도하므로 고정 대기 대신 화면 문구가 바뀔 때까지 기다릴 것.
+- 익명 GitHub API 는 IP당 시간당 60회다. 이 환경의 `curl`/`gh` 는 인증이 자동으로 붙어(한도 15000) 익명 동작을 증명하지 못한다.
+- 서브에이전트·워크플로를 연달아 크게 돌리면 계정 사용 한도(5시간)에 걸려 중간에 끊긴다(2026-12-05 검증 에이전트 9개 중단).
+  검증 범위를 정해 한 번에 돌리고, 한도에 걸리면 남은 판단은 직접 한다.
+
