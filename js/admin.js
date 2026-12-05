@@ -78,7 +78,7 @@ async function refreshTemplate() {
     .or('branch.eq.' + branch + ',branch.is.null')
     .order('branch', { ascending: false, nullsFirst: false })   // 지점 일치(non-null) 먼저
     .order('effective_from', { ascending: false }).limit(1);
-  if (error) { $('tpl-info').textContent = '약관 조회 오류: ' + error.message; activeTemplate = null; return; }
+  if (error) { $('tpl-info').textContent = window.ngErrorText ? window.ngErrorText(error, '약관 조회 오류: ') : '약관 조회 오류: ' + error.message; activeTemplate = null; return; }
   if (!data || !data.length) { $('tpl-info').textContent = '활성 약관 없음. supabase_schema.sql 의 시드를 실행하세요.'; activeTemplate = null; return; }
   activeTemplate = data[0];
   const scope = activeTemplate.branch
@@ -114,9 +114,11 @@ function populateBranches() {
 }
 
 async function init() {
-  const { data } = await sb.auth.getSession();
+  const { data, error } = await sb.auth.getSession();
   session = data.session;
   if (session) { populateBranches(); showApp(); await refreshTemplate(); } else { showLogin(); }
+  // 저장된 로그인을 서버에 연결하지 못해 복원하지 못한 경우: 빈 로그인 창만 보이면 비밀번호 문제로 오해한다
+  if (!session && error && window.ngShowLoginError) window.ngShowLoginError($('login-err'), error);
   renderItems();
 }
 
@@ -125,7 +127,8 @@ $('btn-login').onclick = async () => {
   const pw = $('login-pw').value;
   $('login-err').textContent = '';
   const { data, error } = await sb.auth.signInWithPassword({ email, password: pw });
-  if (error) { $('login-err').textContent = error.message; return; }
+  // 'Load failed' 같은 원문 대신 알아볼 수 있는 안내로 (js/staff-ops.js)
+  if (error) { if (window.ngShowLoginError) window.ngShowLoginError($('login-err'), error); else $('login-err').textContent = error.message; return; }
   session = data.session; populateBranches(); showApp(); await refreshTemplate();
 };
 $('btn-logout').onclick = async () => {
@@ -425,7 +428,7 @@ $('btn-create').onclick = async () => {
   $('btn-create').disabled = true; $('btn-create').textContent = '생성 중...';
   const { data: ins, error } = await sb.from('contracts').insert(payload).select().single();
   $('btn-create').disabled = false; $('btn-create').textContent = '서명 링크 생성';
-  if (error) { $('err').textContent = '저장 실패: ' + error.message; return; }
+  if (error) { $('err').textContent = window.ngErrorText ? window.ngErrorText(error, '저장 실패: ') : '저장 실패: ' + error.message; return; }
 
   await sb.from('contract_audit_log').insert([
     { contract_id: ins.id, event_type: 'created' },

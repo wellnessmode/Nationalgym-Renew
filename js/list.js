@@ -20,9 +20,14 @@ function allowedBranches() {
 }
 
 async function init() {
-  const { data } = await sb.auth.getSession();
+  const { data, error } = await sb.auth.getSession();
   session = data.session;
-  if (!session) { $('login').style.display='block'; $('app').style.display='none'; $('btn-logout').style.display='none'; return; }
+  if (!session) {
+    $('login').style.display='block'; $('app').style.display='none'; $('btn-logout').style.display='none';
+    // 저장된 로그인을 서버에 연결하지 못해 복원하지 못한 경우: 빈 로그인 창만 보이면 비밀번호 문제로 오해한다
+    if (error && window.ngShowLoginError) window.ngShowLoginError($('login-err'), error);
+    return;
+  }
   $('login').style.display='none'; $('app').style.display='block';
   $('who').textContent = session.user?.email || '';
   $('btn-logout').style.display = '';
@@ -38,7 +43,8 @@ $('btn-login').onclick = async () => {
   const email = $('login-email').value.trim(), pw = $('login-pw').value;
   $('login-err').textContent='';
   const { data, error } = await sb.auth.signInWithPassword({ email, password: pw });
-  if (error) { $('login-err').textContent = error.message; return; }
+  // 'Load failed' 같은 원문 대신 알아볼 수 있는 안내로 (js/staff-ops.js)
+  if (error) { if (window.ngShowLoginError) window.ngShowLoginError($('login-err'), error); else $('login-err').textContent = error.message; return; }
   session = data.session; init();
 };
 $('btn-logout').onclick = async () => {
@@ -92,7 +98,7 @@ async function _load() {
   if (pr)  q = q.gte('created_at', pr);
 
   const { data, error } = await q;
-  if (error) { tbody.innerHTML = '<tr><td colspan="8" class="error">' + escapeHTML(error.message) + '</td></tr>'; return; }
+  if (error) { tbody.innerHTML = '<tr><td colspan="8" class="error">' + escapeHTML(window.ngErrorText ? window.ngErrorText(error, '') : error.message) + '</td></tr>'; return; }
   allRows = data || [];
   $('count').textContent = '검색 결과 ' + allRows.length + '건';
 
