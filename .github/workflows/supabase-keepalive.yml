@@ -1,0 +1,71 @@
+# =============================================================================
+# Supabase 무료 플랜 "무활동 자동 일시정지" 방지 (keep-alive)
+#
+# 왜 필요한가
+#   Supabase 무료 플랜은 일정 기간(약 7일) API·DB 활동이 없으면 프로젝트를 자동으로
+#   일시정지한다. 정지되면 직원 로그인·계약 발송·회원 서명이 전부 멈춘다.
+#   재등록이 뜸한 주간/연휴에는 실제 사용만으로 7일을 못 채울 수 있어 자동 핑을 둔다.
+#
+# 무엇을 하는가
+#   하루 2회 .github/scripts/supabase-keepalive.sh 를 실행해 DB 까지 닿는
+#   "읽기 전용" 요청을 보낸다. (데이터 변경·개인정보 조회 없음, 비밀값 불필요)
+#   실패하면 워크플로가 실패 처리되어 GitHub 가 메일로 알린다 = 정지/장애 조기 경보.
+#
+# 이 워크플로 자체가 꺼지지 않게 하는 장치
+#   GitHub 는 public 레포에 60일간 활동이 없으면 예약(schedule) 워크플로를 자동으로
+#   비활성화한다. 마지막 단계에서 매 실행마다 자기 자신을 enable 해 이를 막는다.
+#
+# 외부 액션(actions/checkout 등)을 쓰지 않는다 → 액션 버전 폐기에 영향받지 않음.
+# =============================================================================
+name: Supabase keep-alive
+
+on:
+  schedule:
+    # cron 은 UTC 기준. GitHub 예약 실행은 혼잡 시 지연·누락될 수 있어
+    # 정각을 피한 시각으로 하루 2회 둔다 (7일 기준 대비 여유 14배).
+    - cron: '23 21 * * *'   # 매일 06:23 KST
+    - cron: '47 9 * * *'    # 매일 18:47 KST
+  workflow_dispatch:        # Actions 탭에서 수동 실행 (점검용)
+  push:                     # 이 장치를 고쳤을 때 main 에서 즉시 1회 자가 점검
+    branches: [main]
+    paths:
+      - '.github/workflows/supabase-keepalive.yml'
+      - '.github/scripts/supabase-keepalive.sh'
+
+permissions:
+  contents: read
+  actions: write            # "예약 유지" 단계가 자기 자신을 enable 하는 데 필요
+
+concurrency:
+  group: supabase-keepalive
+  cancel-in-progress: false
+
+jobs:
+  ping:
+    name: Ping Supabase
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Fetch config.js + script
+        run: |
+          set -euo pipefail
+          for f in config.js .github/scripts/supabase-keepalive.sh; do
+            mkdir -p "$(dirname "$f")"
+            gh api "repos/${GITHUB_REPOSITORY}/contents/${f}?ref=${GITHUB_SHA}" \
+              -H "Accept: application/vnd.github.raw+json" > "$f"
+            test -s "$f"
+          done
+
+      - name: Ping (DB 까지 닿는 읽기 요청)
+        run: bash .github/scripts/supabase-keepalive.sh config.js
+
+      - name: Keep this schedule enabled (60일 무활동 자동 비활성화 방지)
+        if: always()
+        run: |
+          if gh api -X PUT "repos/${GITHUB_REPOSITORY}/actions/workflows/supabase-keepalive.yml/enable" >/dev/null; then
+            echo "예약 실행 유지 OK"
+          else
+            echo "::warning::워크플로 enable 호출 실패 — 레포가 60일간 조용하면 예약 실행이 꺼질 수 있습니다."
+          fi
