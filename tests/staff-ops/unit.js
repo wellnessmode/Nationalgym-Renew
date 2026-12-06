@@ -3,7 +3,7 @@ const fs = require('fs'), assert = require('assert');
 const src = fs.readFileSync(require('path').join(__dirname, '../../js/staff-ops.js'), 'utf8');
 const a = src.indexOf('// --- staff-ops-pure-start ---'), b = src.indexOf('// --- staff-ops-pure-end ---');
 assert(a > 0 && b > a, 'markers');
-const F = new Function(src.slice(a, b) + '\nreturn {isNetworkFailure,loginErrorText,keepaliveVerdict,cacheUsable,cacheIsFresh,shouldWarn,safeRunUrl,generalErrorText,clockLooksWrong,combineProbes,HOUR,DAY};')();
+const F = new Function(src.slice(a, b) + '\nreturn {isNetworkFailure,loginErrorText,keepaliveVerdict,cacheUsable,cacheIsFresh,shouldWarn,safeRunUrl,generalErrorText,clockLooksWrong,combineProbes,statusMeansAnswered,HOUR,DAY};')();
 let n = 0; const ok = (c, m) => { assert(c, m); n++; console.log('  ✓ ' + m); };
 const H = F.HOUR, T = Date.parse('2026-12-06T06:00:00Z'), iso = ms => new Date(ms).toISOString();
 const V = (sig, asOf) => F.keepaliveVerdict(sig, asOf).state;
@@ -52,6 +52,11 @@ ok(F.combineProbes(false, true, false) === false, '서버 2회 무응답 + 사�
 ok(F.combineProbes(false, true, null) === null, '2차 확인 불가 → 보류');
 ok(F.shouldWarn('failing', false) === true, '점검 실패 중 + 서버 응답 없음 → 경고');
 ok(!F.shouldWarn('failing', true) && !F.shouldWarn('failing', null) && !F.shouldWarn('ok', false) && !F.shouldWarn('unknown', false), '그 밖의 조합은 경고 없음');
+
+console.log('[서버 확인에 돌아온 상태코드 해석 — 3차 검토 지적]');
+ok([200, 204, 301, 400, 401, 403, 404, 429].every(c => F.statusMeansAnswered(c) === true), '2xx~4xx 는 "서버가 응답함" (401·403 = 접속 키 거부도 서버는 살아 있음 → 정지 경고 대상 아님)');
+ok([500, 502, 503, 504, 540].every(c => F.statusMeansAnswered(c) === false), '5xx 는 "응답 없음"과 같게 봄 (복구 중·장애)');
+ok([0, undefined, null, NaN, '200'].every(c => F.statusMeansAnswered(c) === false), '숫자가 아니거나 0 이면 응답으로 치지 않음');
 
 console.log('[로그인 오류 문구]');
 const L = F.loginErrorText;

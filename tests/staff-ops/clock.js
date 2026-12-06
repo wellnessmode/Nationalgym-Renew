@@ -24,7 +24,13 @@ function world(opts) {
       const r = /status=success/.test(url) ? latest(x => x.conclusion === 'success') : latest(() => true);
       return Promise.resolve(resp(200, { workflow_runs: r ? [r] : [] }, { 'x-ratelimit-reset': String(Math.floor((w.now + 20 * MIN) / 1000)) }));
     }
-    if (url.includes('.supabase.co/')) { w.stats.probe++; return w.serverUp && w.siteUp ? Promise.resolve(resp(200, {})) : Promise.reject(new TypeError('Failed to fetch')); }
+    if (url.includes('.supabase.co/')) {
+      w.stats.probe++;
+      if (!w.siteUp) return Promise.reject(new TypeError('Failed to fetch'));
+      if (w.serverHang) return new Promise(() => {});                       // 답이 오지 않음(8초 제한에 걸릴 때까지 대기)
+      if (w.serverStatus) return Promise.resolve(resp(w.serverStatus, {}));  // 서버가 이 상태코드로 답함
+      return w.serverUp ? Promise.resolve(resp(200, {})) : Promise.reject(new TypeError('Failed to fetch'));
+    }
     if (url.includes('ngcheck=')) { w.stats.site++; return w.siteUp ? Promise.resolve(resp(200, {})) : Promise.reject(new TypeError('Failed to fetch')); }
     return Promise.reject(new Error('unrouted ' + url));
   };
@@ -63,6 +69,8 @@ function world(opts) {
   w.pendingOneShot = () => w.timers.filter(t => !t.every).length;
   return w;
 }
+// PC 절전: 그동안 타이머가 돌지 않다가 깨어나면 밀린 것이 한 번씩만 돈다
+const sleepPC = async (w, ms) => { w.now += ms; for (const t of w.timers) if (t.every) t.at = w.now; await w.advance(1000); };
 // 정지 상황의 기록: 성공 → (정지) → 3시간마다 실패
 const outageRuns = (T0, lastOkAgoH, hours) => { const r = [{ at: T0 - lastOkAgoH * H, conclusion: 'success' }];
   for (let t = T0 - lastOkAgoH * H + 3 * H; t <= T0 + hours * H; t += 3 * H) r.push({ at: t, conclusion: 'failure' }); return r; };
@@ -147,6 +155,89 @@ const outageRuns = (T0, lastOkAgoH, hours) => { const r = [{ at: T0 - lastOkAgoH
   w = world({ serverUp: false, noAbort: true }); w.runs = outageRuns(w.T0, 20, 30);
   await w.load(); await w.advance(10e3);
   ok(w.on(), '중단 기능이 없는 브라우저에서도 동작');
+
+  console.log('[V9] 3차 검토 지적 — 서버가 빨리 실패하지 않고 "답이 안 오는" 상태 + 휴대폰에서 화면을 5초 보고 7초 떠나기를 반복');
+  w = world({ serverHang: true }); w.runs = outageRuns(w.T0, 20, 3);
+  await w.load();
+  let shownAt = null;
+  for (let i = 0; i < 20 && shownAt === null; i++) {
+    await w.advance(5e3); if (w.on()) shownAt = w.now - w.T0;
+    w.hidden = true; await w.fire('doc', 'visibilitychange'); await w.advance(7e3); await w.tabReturn();
+    if (shownAt === null && w.on()) shownAt = w.now - w.T0;
+  }
+  ok(shownAt !== null && shownAt <= 40e3, `화면을 계속 오가도 ${shownAt && Math.round(shownAt / 1000)}초 만에 경고가 뜸 (이전에는 오갈 때마다 확인을 새로 시작해 끝내 안 떴음)`);
+  const p9 = w.stats.probe; for (let i = 0; i < 10; i++) { await w.tabReturn(); await w.advance(500); }
+  ok(w.stats.probe - p9 <= 2, `확인이 진행 중일 때 화면 복귀 10번 → 서버 확인 추가 ${w.stats.probe - p9}건 (진행 중인 확인을 그대로 씀)`);
+
+  console.log('[V10] 3차 검토 지적 — 서버는 살아 있는데 접속 키를 거부(401) / 서버가 5xx 로 답함 (점검도 같은 이유로 실패 중)');
+  w = world({ serverStatus: 401 }); w.runs = outageRuns(w.T0, 20, 30);
+  await w.load(); await w.advance(60e3);
+  ok(!w.on() && w.stats.probe >= 1, '401(키 거부): "시스템 정지" 경고를 띄우지 않음 — 원인이 다르므로(로그인 화면이 "시스템 설정 문제"로 안내, 매일 점검이 대표님께 알림)');
+  await w.advance(8 * H);
+  ok(!w.on(), '키를 고친 뒤에도 열어 둔 화면에 경고가 남던 문제 없음 (8시간 켜 둬도 경고 없음)');
+  w = world({ serverStatus: 503 }); w.runs = outageRuns(w.T0, 20, 3);
+  await w.load(); await w.advance(10e3);
+  ok(w.on(), '503(복구 중·장애): 경고 표시');
+  w.serverStatus = 0; w.serverUp = true; await w.advance(40e3);
+  ok(!w.on(), '서버가 정상 응답을 시작하면 경고 사라짐');
+
+  console.log('[V11] 3차 검토 지적 — 밤새 절전한 PC: 그 사이 서버가 멈췄고, 깨어난 직후에는 인터넷이 아직 안 붙어 있음');
+  for (const sub of ['브라우저가 오프라인으로 표시', '온라인으로 표시되지만 실제로는 아직 안 됨']) {
+    w = world({}); w.runs = [{ at: w.T0 - 1 * H, conclusion: 'success' }];
+    for (let t = w.T0 + 2 * H; t <= w.T0 + 12 * H; t += 3 * H) w.runs.push({ at: t, conclusion: 'failure' });
+    await w.load(); await w.advance(30 * MIN);
+    w.serverUp = false; w.siteUp = false; w.ghMode = 'netfail'; if (sub.startsWith('브라우저')) w.onLine = false;
+    await sleepPC(w, 10 * H);
+    await w.advance(15e3);                                   // 15초 뒤 인터넷이 붙음 (서버는 계속 정지)
+    w.siteUp = true; w.ghMode = 'ok'; w.onLine = true;
+    const tb = w.now; await w.fire('win', 'online');
+    while (!w.on() && w.now - tb < 30 * MIN) await w.advance(5e3);
+    ok(w.on() && w.now - tb <= 60e3, `${sub}: 인터넷이 붙고 ${Math.round((w.now - tb) / 1000)}초 만에 경고 (이전에는 약 20분 뒤)`);
+  }
+  w = world({}); w.runs = [{ at: w.T0 - 1 * H, conclusion: 'success' }];
+  for (let t = w.T0 + 2 * H; t <= w.T0 + 12 * H; t += 3 * H) w.runs.push({ at: t, conclusion: 'failure' });
+  await w.load(); await w.advance(30 * MIN); w.serverUp = false; w.siteUp = false; w.ghMode = 'netfail';
+  await sleepPC(w, 10 * H); await w.advance(15e3); w.siteUp = true; w.ghMode = 'ok';
+  { const tb = w.now; while (!w.on() && w.now - tb < 30 * MIN) await w.advance(10e3);
+    ok(w.on() && w.now - tb <= 10.5 * MIN, `"인터넷이 붙었다"는 신호가 없어도 다음 10분 확인 때 경고 (${((w.now - tb) / MIN).toFixed(1)}분)`); }
+
+  console.log('[V12] GitHub 가 요청을 거절(한도 초과 403)하는 동안에는 20분 간격을 지키는가');
+  w = world({ serverUp: false, ghMode: '403' }); w.runs = outageRuns(w.T0, 20, 3);
+  await w.load();
+  for (let m = 0; m < 120; m++) { await w.tabReturn(); await w.advance(MIN); }
+  ok(w.stats.gh <= 2 * 7, `2시간 동안 화면 복귀 120번 → GitHub 조회 ${w.stats.gh}건 (20분에 한 번, 2건씩)`);
+  ok(!w.on(), '기록을 한 번도 못 읽었으므로 경고 없음(근거 없이 경고하지 않음)');
+
+  console.log('[V13] 같은 브라우저에 탭 두 개(발송 화면 + 목록 화면)가 저장소를 함께 씀');
+  { const store = {}; const T0 = Date.parse('2026-12-10T00:00:00Z');
+    const mk = () => { const x = world({ store }); x.runs = []; for (let t = T0 - 1 * H; t <= T0 + 30 * H; t += 3 * H) x.runs.push({ at: t, conclusion: 'success' }); return x; };
+    const a = mk(), b = mk(); await a.load(); await b.load();
+    for (let m = 0; m < 24 * 60; m += 5) { await a.advance(5 * MIN); await b.advance(5 * MIN); }
+    ok(!a.on() && !b.on() && a.stats.probe + b.stats.probe === 0, '정상 24시간: 두 탭 모두 경고 없음 · 서버 직접 확인 0건');
+    ok(a.stats.gh + b.stats.gh <= 20, `GitHub 조회 합계 ${a.stats.gh + b.stats.gh}건/24시간 (탭이 둘이어도 하나일 때와 거의 같음)`);
+    const store2 = {}; const mk2 = () => { const x = world({ store: store2, serverUp: false }); x.runs = outageRuns(T0, 20, 30); return x; };
+    const c = mk2(), d = mk2(); await c.load(); await d.load(); await c.advance(10e3); await d.advance(10e3);
+    for (let m = 0; m < 6 * 60; m++) { await c.advance(MIN); await d.advance(MIN); }
+    ok(c.on() && d.on() && (c.stats.gh + d.stats.gh) / 6 <= 8, `정지 6시간: 두 탭 모두 경고 유지 · GitHub 조회 합계 시간당 ${((c.stats.gh + d.stats.gh) / 6).toFixed(1)}건`); }
+
+  console.log('[V14] GitHub 예약 실행이 빠져 "마지막 성공이 9시간 전, 실패 기록은 없음" (2026-12 첫 주에 실제로 관측된 상태)');
+  w = world({ serverUp: false }); w.runs = [{ at: w.T0 - 9 * H, conclusion: 'success' }];
+  await w.load(); await w.advance(12 * H);
+  ok(!w.on() && w.stats.probe === 0, '실패 기록이 없으면 경고하지 않음 · 서버 직접 확인 0건');
+
+  console.log('[V15] PC 절전·복귀 / 복구 직후 이 기기만 한동안 서버에 못 닿음');
+  w = world({ serverUp: false }); w.runs = outageRuns(w.T0, 20, 0.2);
+  await w.load(); await w.advance(10e3); assert(w.on());
+  w.serverUp = true; for (let t = w.now + 2 * H; t < w.now + 20 * H; t += 3 * H) w.runs.push({ at: t, conclusion: 'success' });
+  await sleepPC(w, 14 * H); await w.advance(20e3);
+  ok(!w.on(), '경고가 뜬 채 절전 → 그 사이 복구 → 깨어난 뒤 20초 안에 경고 사라짐');
+  { const pp = w.stats.probe; await w.advance(1 * H); ok(w.stats.probe === pp, '복구 뒤 1시간 동안 서버 직접 확인 0건'); }
+  w = world({ serverUp: false }); w.runs = outageRuns(w.T0, 20, 3);
+  await w.load(); await w.advance(10e3); assert(w.on());
+  for (let t = w.now + 5 * MIN; t < w.now + 6 * H; t += 3 * H) w.runs.push({ at: t, conclusion: 'success' });
+  await w.advance(25 * MIN);
+  ok(w.on(), '점검 기록이 정상으로 바뀌어도 이 기기에서 서버가 안 닿는 동안은 경고 유지');
+  w.serverUp = true; { const tb = w.now; while (w.on() && w.now - tb < 5 * MIN) await w.advance(5e3); ok(!w.on() && w.now - tb <= 35e3, '이 기기에서 서버가 닿기 시작하면 35초 안에 사라짐'); }
 
   console.log(`\n가상 시계 시나리오 ${n}개 통과 ✅`);
 })().catch(e => { console.error('\n❌ 실패:', e.message); process.exit(1); });

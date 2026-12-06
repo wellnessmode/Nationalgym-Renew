@@ -17,6 +17,8 @@
 //     경고가 떠 있는 동안에는 30초마다 서버에 다시 물어, 서버가 살아나면 경고가 스스로 사라진다.
 //     한 번 직접 확인한 정지는 서버가 응답할 때까지 유지한다(점검 기록이 낡아도 저절로 꺼지지 않음).
 //     화면을 계속 켜 두는 PC 도 10분마다 한 번 다시 본다.
+//     서버가 4xx(접속 키 거부 등)로 답하면 '응답함'으로 본다 → 이 경고는 정지·장애(무응답·5xx)에만 뜬다.
+//     확인이 진행 중일 때 다시 불리면(화면을 자주 오감) 새로 시작하지 않고 그 결과를 쓴다.
 //     "점검 장치가 멈췄다"는 것은 직원이 조치할 수 없으므로 여기서 알리지 않는다.
 //     그 감시는 매일 도는 점검 예약 작업(대표님 휴대폰 알림)이 맡는다 → CLAUDE.md 운영 상태.
 //     GitHub 공개 기록은 로그인 없이 읽으며(IP당 시간당 60회 한도), 못 읽으면 판단을 보류한다.
@@ -111,6 +113,14 @@
     if (!cacheUsable(cache, nowMs)) return false;
     var bad = isBad(keepaliveVerdict(cache.sig, nowMs).state);
     return nowMs - cache.at < (bad ? BAD_RECHECK_MS : OK_RECHECK_MS);
+  }
+  // 서버 확인 요청에 돌아온 상태코드 → '서버가 응답하는가'.
+  //   5xx 는 응답 없음과 같게 본다(복구 중·장애 → 로그인·발송이 안 됨).
+  //   4xx(특히 401·403 = 접속 키 거부)는 서버가 살아 있는 것이다 → 경고 대상이 아니다.
+  //   그 경우 로그인 화면이 "시스템 설정 문제"로 따로 안내하고, 매일 점검이 대표님께 '접속 키 바뀜'으로 알린다.
+  //   (정지·복구 안내를 띄우면 원인을 잘못 짚게 되고, 키를 고친 뒤에도 열어 둔 화면에 경고가 남는다)
+  function statusMeansAnswered(status) {
+    return typeof status === 'number' && status >= 200 && status < 500;
   }
   // 서버 직접 확인의 세 단계 결과 → 최종 답 (true 응답함 / false 응답 없음 / null 확인 불가)
   //   first: 서버 1차 확인 · deviceOnline: 이 기기가 지금 이 사이트에는 닿는가 · second: 서버 2차 확인
@@ -222,15 +232,15 @@
   var RECHECK_MS = 30000;     // 경고가 떠 있는(또는 판단을 보류한) 동안 다시 확인하는 간격
   var WATCH_EVERY_MS = 10 * 60000;   // 켜 둔 화면에서 점검 기록을 다시 보는 간격
 
-  // 응답을 받았는가 → true / false. anyResponse 면 상태코드와 무관하게 '닿았는지'만 본다.
-  function timedFetch(url, opts, anyResponse) {
+  // 응답을 받았는가 → true / false. judge(상태코드) 가 없으면 상태코드와 무관하게 '닿았는지'만 본다.
+  function timedFetch(url, opts, judge) {
     return new Promise(function (resolve) {
       var done = false, ctl = null, timer = null;
       function fin(v) { if (done) return; done = true; clearTimeout(timer); resolve(v); }
       try {
         if (typeof AbortController === 'function') { ctl = new AbortController(); opts.signal = ctl.signal; }
         timer = setTimeout(function () { try { if (ctl) ctl.abort(); } catch (e) { /* 무시 */ } fin(false); }, PROBE_MS);
-        fetch(url, opts).then(function (r) { fin(anyResponse ? true : !!r.ok); }, function () { fin(false); });
+        fetch(url, opts).then(function (r) { fin(judge ? !!judge(r.status) : true); }, function () { fin(false); });
       } catch (e) { fin(false); }
     });
   }
@@ -239,7 +249,7 @@
     var key = String(cfg().SUPABASE_ANON_KEY || '');
     if (!/^https:\/\//.test(base) || !key) return Promise.resolve(null);     // 확인 불가 → 판단 보류
     if (typeof navigator !== 'undefined' && navigator.onLine === false) return Promise.resolve(null);  // 기기가 오프라인
-    return timedFetch(base + '/auth/v1/health', { headers: { apikey: key }, cache: 'no-store', credentials: 'omit' }, false);
+    return timedFetch(base + '/auth/v1/health', { headers: { apikey: key }, cache: 'no-store', credentials: 'omit' }, statusMeansAnswered);
   }
   // 이 기기가 인터넷에 닿는가: 지금 보고 있는 이 사이트의 작은 파일을 새로 받아 본다(서버와 다른 곳)
   function probeSite() {
@@ -249,7 +259,7 @@
       if (!/^https?:$/.test(u.protocol)) return Promise.resolve(null);
       u.search = '?ngcheck=' + Date.now();
     } catch (e) { return Promise.resolve(null); }
-    return timedFetch(u.href, { cache: 'no-store', credentials: 'omit' }, true);
+    return timedFetch(u.href, { cache: 'no-store', credentials: 'omit' }, null);
   }
   function later(ms) { return new Promise(function (resolve) { setTimeout(resolve, ms); }); }
   function probeServer() {
@@ -269,15 +279,25 @@
   // 서버가 한 번이라도 응답하면 거짓으로 돌아간다.
   var confirmedDown = false;
   var lastSig = null;
+  var probing = false;        // 서버 확인이 진행 중인가 (최대 약 20초)
   function stopRecheck() { if (recheckTimer !== null) { clearTimeout(recheckTimer); recheckTimer = null; } }
+  // 진행 중인 판단을 모두 무효로 하고 경고를 내린다
+  function standDown() { seq++; probing = false; stopRecheck(); render(false); }
   function decide(sig) {
-    var mine = ++seq;
-    stopRecheck();
     if (sig) lastSig = sig;
     var suspect = confirmedDown || isBad(keepaliveVerdict(sig, Date.now()).state);
-    if (!suspect) { render(false); return; }
-    probeServer().then(function (answers) {
-      if (mine !== seq) return;                       // 더 새로운 판단이 진행 중
+    if (!suspect) { standDown(); return; }
+    // 이미 확인 중이면 그 결과를 쓴다. 화면을 자주 오가도(탭 복귀마다 다시 불림) 진행 중인 확인을
+    // 버리고 새로 시작하지 않는다 → 서버가 느리게 무응답일 때도 판단이 끝난다.
+    if (probing) return;
+    var mine = ++seq;
+    stopRecheck();
+    probing = true;
+    var p;
+    try { p = probeServer(); } catch (e) { probing = false; return; }
+    p.then(function (answers) {
+      if (mine !== seq) return;                       // 그 사이 무효가 됨(standDown)
+      probing = false;
       if (answers === true) { confirmedDown = false; render(false); return; }   // 서버가 응답함 → 경고 내림
       if (answers === false) confirmedDown = true;
       render(shouldWarn('failing', answers), lastSig);
@@ -288,7 +308,7 @@
         if (document.hidden) return;                  // 안 보는 탭은 쉰다(다시 보면 아래 visibilitychange 가 확인)
         decide(lastSig);
       }, RECHECK_MS);
-    });
+    }, function () { if (mine === seq) probing = false; });   // 확인 자체가 실패: 다음 계기에 다시 한다
   }
 
   // ── (가) 자동 점검 기록 조회 (GitHub 공개 API, 로그인 불필요) ──────────────
@@ -337,17 +357,29 @@
     // 단, 이 화면이 직접 확인한 정지는 서버가 응답할 때까지 유지한다.
     if (usable) decide(cache.sig);
     else if (confirmedDown) decide(lastSig);
-    else { seq++; stopRecheck(); render(false); }
+    else standDown();
     if (cacheIsFresh(cache, now)) return;
-    // 조회 실패가 이어질 때(요청 한도·오프라인) 페이지를 열 때마다 다시 묻지 않도록 10분 간격
-    if (cache && typeof cache.tried === 'number' && now - cache.tried >= 0 && now - cache.tried < BAD_RECHECK_MS) return;
-    writeCache({ at: usable ? cache.at : 0, sig: usable ? cache.sig : null, tried: now });
+    // 기기가 오프라인이면 기록을 읽으러 가지 않는다(어차피 실패한다).
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+    // GitHub 가 거절했을 때(요청 한도 등) 페이지를 열 때마다 다시 묻지 않도록 20분 간격을 둔다.
+    var prevTried = (cache && typeof cache.tried === 'number') ? cache.tried : 0;
+    if (now - prevTried >= 0 && now - prevTried < BAD_RECHECK_MS) return;
+    var keep = { at: usable ? cache.at : 0, sig: usable ? cache.sig : null };
+    writeCache({ at: keep.at, sig: keep.sig, tried: now });
 
     fetchSignals().then(function (sig) {
       var t = Date.now();
       writeCache({ at: t, sig: sig, tried: t });
       decide(sig);
-    }).catch(function () { /* 조회 실패: 판단 보류 — 근거 없이 경고를 내지 않는다 */ });
+    }).catch(function (e) {
+      // 조회 실패: 판단 보류 — 근거 없이 경고를 내지 않는다.
+      // GitHub 에 닿지도 못한 실패(인터넷이 아직 안 붙음 — 절전에서 막 깨어난 PC 등)는 위 20분 간격을
+      // 소모하지 않게 되돌린다 → 인터넷이 돌아오면 바로 다시 읽는다. (닿지 못한 요청은 한도에도 안 잡힌다)
+      if (isNetworkFailure(e)) {
+        var c = readCache();
+        if (c && c.tried === now) writeCache({ at: c.at, sig: c.sig, tried: prevTried });
+      }
+    });
   }
   function safeWatch() { try { watch(); } catch (e) { /* 감시는 부가 기능: 어떤 오류도 화면 동작을 막지 않는다 */ } }
 
