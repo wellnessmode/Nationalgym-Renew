@@ -67,7 +67,10 @@ function showApp() {
   $('who').textContent = session?.user?.email || '';
 }
 
+// 약관을 못 불러온 이유(서버 오류 등). 비어 있으면 '불러왔지만 활성 약관이 없음' 또는 정상.
+let templateError = '';
 async function refreshTemplate() {
+  templateError = '';
   const type = $('t-type').value;
   const branch = $('branch').value;
   $('tpl-info').textContent = '약관 정보 조회 중...';
@@ -78,7 +81,11 @@ async function refreshTemplate() {
     .or('branch.eq.' + branch + ',branch.is.null')
     .order('branch', { ascending: false, nullsFirst: false })   // 지점 일치(non-null) 먼저
     .order('effective_from', { ascending: false }).limit(1);
-  if (error) { $('tpl-info').textContent = window.ngErrorText ? window.ngErrorText(error, '약관 조회 오류: ', status) : '약관 조회 오류: ' + error.message; activeTemplate = null; return; }
+  if (error) {
+    // 무엇이 실패했는지 항상 밝힌다(안내 문구가 한글로 바뀌어도 "약관"이라는 말이 빠지지 않게)
+    templateError = '약관을 불러오지 못했습니다. ' + (window.ngErrorText ? window.ngErrorText(error, '', status) : error.message);
+    $('tpl-info').textContent = templateError; activeTemplate = null; return;
+  }
   if (!data || !data.length) { $('tpl-info').textContent = '활성 약관 없음. supabase_schema.sql 의 시드를 실행하세요.'; activeTemplate = null; return; }
   activeTemplate = data[0];
   const scope = activeTemplate.branch
@@ -359,7 +366,9 @@ function rndToken() {
 $('btn-create').onclick = async () => {
   $('err').textContent = '';
   if (!session) { $('err').textContent='로그인이 필요합니다.'; showLogin(); return; }
-  if (!activeTemplate) { $('err').textContent='활성 약관이 없습니다. 약관을 먼저 등록하세요.'; return; }
+  // 페이지를 열 때 약관 조회가 실패했을 수 있다(서버 일시 장애·복구 직후). 새로고침 없이 이어서 쓸 수 있게 한 번 더 조회한다.
+  if (!activeTemplate) await refreshTemplate();
+  if (!activeTemplate) { $('err').textContent = templateError || '활성 약관이 없습니다. 약관을 먼저 등록하세요.'; return; }
 
   const name = $('m-name').value.trim();
   const phone = $('m-phone').value.trim().replace(/[^0-9]/g, '');

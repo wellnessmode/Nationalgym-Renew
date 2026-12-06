@@ -77,6 +77,7 @@ async function open(browser, page_, { gh, sb, site, cache, session, viewport, no
       if (env.sb === 'json503' && !url.includes('/auth/v1/')) return route.fulfill({ status: 503, headers: CORS, body: '{"code":"PGRST002","details":null,"hint":null,"message":"Could not query the database for the schema cache. Retrying."}' });
       if (env.sb === 'html502') return route.fulfill({ status: 502, headers: { 'access-control-allow-origin': '*', 'content-type': 'text/html' }, body: '<!DOCTYPE html><html><head><title>502 Bad Gateway</title></head><body><h1>Bad gateway</h1></body></html>' });
       if (isProbe) return route.fulfill({ status: 200, headers: CORS, body: '{"name":"GoTrue"}' });
+      if (env.tpl && url.includes('/rest/v1/contract_templates')) return route.fulfill({ status: 200, headers: CORS, body: '[{"id":"00000000-0000-0000-0000-00000000t001","version":"2026-09-21","title":"PT 이용 약관","effective_from":"2026-09-21","branch":null}]' });
       if (url.includes('/auth/v1/token')) return route.fulfill({ status: 400, headers: CORS, body: '{"code":400,"error_code":"invalid_credentials","msg":"Invalid login credentials"}' });
       return route.fulfill({ status: 200, headers: CORS, body: '[]' });
     }
@@ -287,6 +288,20 @@ const sigBad = (lastRunUrl) => ({ lastSuccess: ago(20 * H), lastRunAt: ago(1 * H
     await s.page.waitForFunction(() => !/조회 중/.test(document.getElementById('tpl-info').textContent), null, { timeout: 60000 });
     t = await s.page.locator('#tpl-info').innerText();
     ok(t.includes('잠시 응답하지 않습니다') && !/schema cache|Retrying/i.test(t) && s.stats.errors.length === 0, '발송 화면 약관 조회: 영문 원문 대신 한글 안내 · 페이지 오류 없음');
+    ok(t.startsWith('약관을 불러오지 못했습니다'), '무엇이 실패했는지("약관을 불러오지 못했습니다")를 함께 표시');
+
+    console.log('\n[8-d] ★ 3차 검토 지적 — 약관 조회가 실패한 화면을 그대로 둔 채 서버가 복구됨 → 새로고침 없이 발송이 이어지는가');
+    await s.page.click('#btn-create');                       // 아직 서버가 준비 중
+    await s.page.waitForFunction(() => document.getElementById('err').textContent.trim().length > 0, null, { timeout: 60000 });
+    t = await s.page.locator('#err').innerText();
+    ok(t.includes('약관을 불러오지 못했습니다') && t.includes('잠시 응답하지 않습니다') && !t.includes('약관을 먼저 등록'), '아직 복구 전에 누르면: "약관을 먼저 등록하세요"가 아니라 "불러오지 못했습니다 … 잠시 뒤 다시"');
+    s.env.sb = 'up'; s.env.tpl = true;                       // 서버 복구
+    await s.page.click('#btn-create');
+    await s.page.waitForFunction(() => /활성 약관:/.test(document.getElementById('tpl-info').textContent), null, { timeout: 60000 });
+    await s.page.waitForFunction(() => document.getElementById('err').textContent.trim().length > 0, null, { timeout: 15000 });
+    t = await s.page.locator('#err').innerText();
+    ok(t === '이름과 휴대폰은 필수입니다.', '복구 뒤 다시 누르면 약관을 자동으로 다시 불러오고 다음 단계(입력 확인)로 넘어감: ' + JSON.stringify(t));
+    ok((await s.page.locator('#tpl-info').innerText()).includes('PT 이용 약관') && s.stats.errors.length === 0, '약관 표시도 "✓ 활성 약관"으로 바뀜 · 페이지 오류 없음');
     await s.ctx.close();
 
     console.log('\n[9] 저장된 로그인이 만료된 직원이 정지 상황에서 페이지를 엶 (12/5 실제 장애 때의 상황)');
