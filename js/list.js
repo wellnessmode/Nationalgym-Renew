@@ -24,6 +24,7 @@ async function init() {
   session = data.session;
   if (!session) {
     $('login').style.display='block'; $('app').style.display='none'; $('btn-logout').style.display='none';
+    syncKeepBox();
     // 저장된 로그인을 서버에 연결하지 못해 복원하지 못한 경우: 빈 로그인 창만 보이면 비밀번호 문제로 오해한다
     if (error && window.ngShowLoginError) window.ngShowLoginError($('login-err'), error);
     return;
@@ -39,14 +40,38 @@ async function init() {
 
   load();
 }
-$('btn-login').onclick = async () => {
-  const email = $('login-email').value.trim(), pw = $('login-pw').value;
-  $('login-err').textContent='';
-  const { data, error } = await sb.auth.signInWithPassword({ email, password: pw });
+// ── 로그인 ─────────────────────────────────────────────────────────────────
+// 로그인 카드가 <form> 이면 엔터·버튼 모두 제출로 들어오고, 배포 직후 옛 화면(<div>)이 남아 있으면 버튼으로 받는다.
+// 서버가 끝내 답하지 않아도 15초 뒤에는 다시 누를 수 있게 한다(가장 최근 시도의 결과만 반영).
+let loginSeq = 0, loginBusy = false;
+async function doLogin(ev) {
+  if (ev && ev.preventDefault) ev.preventDefault();   // 화면을 새로 불러오지 않는다
+  if (loginBusy) return;                               // 로그인 중 중복 제출 방지
+  const email = $('login-email').value.trim();
+  const pw = $('login-pw').value;
+  const keepEl = $('login-keep');
+  const keep = keepEl ? keepEl.checked : true;
+  $('login-err').textContent = '';
+  const my = ++loginSeq;
+  loginBusy = true; $('btn-login').disabled = true;
+  const slow = setTimeout(() => {
+    if (my !== loginSeq) return;
+    loginBusy = false; $('btn-login').disabled = false;
+    $('login-err').textContent = '응답이 없습니다. 인터넷 연결을 확인하고 [로그인]을 다시 눌러 주세요. (비밀번호 문제가 아닙니다)';
+  }, 15000);
+  let data, error;
+  try { ({ data, error } = await sb.auth.signInWithPassword({ email, password: pw })); }
+  finally { clearTimeout(slow); if (my === loginSeq) { loginBusy = false; $('btn-login').disabled = false; } }
+  if (my !== loginSeq) return;                         // 더 새로운 시도가 있다
   // 'Load failed' 같은 원문 대신 알아볼 수 있는 안내로 (js/staff-ops.js)
   if (error) { if (window.ngShowLoginError) window.ngShowLoginError($('login-err'), error); else $('login-err').textContent = error.message; return; }
+  // '로그인 상태 유지' 선택은 로그인에 성공했을 때만 반영 (js/supabase.js)
+  if (window.ngSetKeepLogin) window.ngSetKeepLogin(keep);
   session = data.session; init();
-};
+}
+if ($('login').tagName === 'FORM') $('login').onsubmit = doLogin; else $('btn-login').onclick = doLogin;
+function syncKeepBox() { const k = $('login-keep'); if (k && window.ngKeepLogin) k.checked = window.ngKeepLogin(); }   // 지난번 선택 표시
+
 $('btn-logout').onclick = async () => {
   // 실수 로그아웃 방지 — 의도적으로만 (다시 로그인하려면 아이디·비번 필요)
   if (!confirm('로그아웃 하시겠습니까?\n다시 로그인하려면 아이디·비밀번호가 필요합니다.')) return;
@@ -54,6 +79,7 @@ $('btn-logout').onclick = async () => {
   session = null;
   $('app').style.display='none'; $('btn-logout').style.display='none';
   $('login').style.display='block';
+  syncKeepBox();
 };
 
 function escapeHTML(s) {

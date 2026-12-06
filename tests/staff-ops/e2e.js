@@ -44,15 +44,18 @@ function fakeSession(expiresInSec) {
 //   gh: { success, completed } | 'error403' | 'error404' | 'netfail'
 //   sb: 'dns'(정지: 주소 조회 실패) | 'up'(정상 — 로그인은 틀린 비밀번호로 응답) | 'http500' | 'html502' | 'blip1'(첫 확인 1회만 실패)
 //   site: 'up' | 'down'(이 기기가 사이트에도 못 닿음 = 기기 인터넷 문제)
-async function open(browser, page_, { gh, sb, site, cache, session, viewport, noStorage }) {
-  const ctx = await browser.newContext({ viewport: viewport || { width: 390, height: 844 }, deviceScaleFactor: 1, locale: 'ko-KR' });
+async function open(browser, page_, { gh, sb, site, cache, session, viewport, noStorage, loginOk, storageState, override, loginHangFirst }) {
+  const ctx = await browser.newContext({ viewport: viewport || { width: 390, height: 844 }, deviceScaleFactor: 1, locale: 'ko-KR', storageState });
   const page = await ctx.newPage();
-  const env = { gh, sb, site: site || 'up' };
+  const env = { gh, sb, site: site || 'up', loginOk };
   const stats = { gh: 0, sbAuth: 0, probe: 0, site: 0, errors: [], unrouted: [] };
   page.on('pageerror', e => stats.errors.push(String(e)));
   await ctx.route('**/*', async route => {
     const url = route.request().url();
     if (url.startsWith('http://127.0.0.1')) {
+      stats.nav = stats.nav || []; if (route.request().isNavigationRequest()) stats.nav.push(url);
+      const pth = new URL(url).pathname;
+      if (override && override[pth]) return route.fulfill({ status: 200, contentType: MIME[path.extname(pth)] || 'text/plain', body: override[pth] });
       if (url.includes('ngcheck=')) { stats.site++; if (env.site === 'down') return route.abort('internetdisconnected'); }
       return route.continue();
     }
@@ -79,6 +82,8 @@ async function open(browser, page_, { gh, sb, site, cache, session, viewport, no
       if (env.sb === 'html502') return route.fulfill({ status: 502, headers: { 'access-control-allow-origin': '*', 'content-type': 'text/html' }, body: '<!DOCTYPE html><html><head><title>502 Bad Gateway</title></head><body><h1>Bad gateway</h1></body></html>' });
       if (isProbe) return route.fulfill({ status: 200, headers: CORS, body: '{"name":"GoTrue"}' });
       if (env.tpl && url.includes('/rest/v1/contract_templates')) return route.fulfill({ status: 200, headers: CORS, body: '[{"id":"00000000-0000-0000-0000-00000000t001","version":"2026-09-21","title":"PT 이용 약관","effective_from":"2026-09-21","branch":null}]' });
+      if (url.includes('/auth/v1/token') && loginHangFirst && !stats.hung) { stats.hung = true; return; }   // 첫 로그인 요청에 끝내 답하지 않음
+      if (url.includes('/auth/v1/token') && env.loginOk) { stats.loginOk = (stats.loginOk || 0) + 1; return route.fulfill({ status: 200, headers: CORS, body: JSON.stringify(fakeSession(3600)) }); }
       if (url.includes('/auth/v1/token')) return route.fulfill({ status: 400, headers: CORS, body: '{"code":400,"error_code":"invalid_credentials","msg":"Invalid login credentials"}' });
       return route.fulfill({ status: 200, headers: CORS, body: '[]' });
     }
@@ -352,6 +357,125 @@ const sigBad = (lastRunUrl) => ({ lastSuccess: ago(20 * H), lastRunAt: ago(1 * H
       const left = await s.page.evaluate(k => localStorage.getItem(k), SB_KEY);
       ok(lo.length === 1 && /[?&]scope=local\b/.test(lo[0]) && left === null && s.stats.errors.length === 0,
         `${pg}: 로그아웃 요청이 "이 기기만"(scope=local) · 이 기기의 로그인 정보 삭제 · 로그인 화면으로 돌아감`);
+      await s.ctx.close();
+    }
+
+    console.log('\n[13] 로그인 상태 유지 (2026-12-06 대표 요청)');
+    {
+      const saved = pg => pg.evaluate(k => localStorage.getItem(k) !== null, SB_KEY);
+      const flag = pg => pg.evaluate(() => localStorage.getItem('ng_keep_login'));
+      const appShown = pg => pg.locator('#app').isVisible();
+      const waitApp = pg => pg.waitForSelector('#app', { state: 'visible', timeout: 30000 });
+      const waitLogin = pg => pg.waitForSelector('#login', { state: 'visible', timeout: 30000 });
+      const fillLogin = async pg => { await pg.fill('#login-email', 'ptgolf@nationalgym.kr'); await pg.fill('#login-pw', 'x'); };
+      // 브라우저를 완전히 껐다 켬 = 이 기기에 저장된 것(localStorage·만료일 있는 쿠키)만 남고, 만료일 없는 쿠키는 사라짐
+      const restart = async (s0, pg, extra) => {
+        const st = await s0.ctx.storageState(); await s0.ctx.close();
+        st.cookies = st.cookies.filter(c => c.expires > 0);
+        return open(browser, pg, Object.assign({ gh: GH_OK, sb: 'up', loginOk: true, storageState: st }, extra || {}));
+      };
+
+      // A. 기본(체크됨) + 엔터로 로그인 → 브라우저를 껐다 켜도 로그인 유지
+      let s = await open(browser, 'admin.html', { gh: GH_OK, sb: 'up', loginOk: true });
+      await waitLogin(s.page);
+      ok(await s.page.locator('#login-keep').isChecked(), '로그인 화면의 "로그인 상태 유지"는 처음부터 체크돼 있음');
+      await fillLogin(s.page); await s.page.press('#login-pw', 'Enter'); await waitApp(s.page);
+      ok(s.stats.loginOk === 1, '비밀번호 칸에서 엔터를 누르면 로그인됨 (요청 1번, 중복 없음)');
+      ok(await saved(s.page) && await flag(s.page) === null, '로그인 정보가 이 기기에 저장됨');
+      s = await restart(s, 'admin.html'); await waitApp(s.page);
+      ok(await appShown(s.page) && !s.stats.loginOk, '브라우저를 껐다 켜도 비밀번호 없이 바로 발송 화면');
+      await s.page.goto(s.page.url().replace('admin.html', 'list.html')); await waitApp(s.page);
+      ok(await appShown(s.page), '계약 목록 화면도 로그인된 상태');
+      await s.ctx.close();
+
+      // B. 체크를 빼고 로그인(공용 기기) → 새로고침·화면 이동·새 탭 모두 유지, 브라우저를 끄면 로그아웃
+      s = await open(browser, 'list.html', { gh: GH_OK, sb: 'up', loginOk: true });
+      await waitLogin(s.page);
+      await s.page.uncheck('#login-keep'); await fillLogin(s.page);
+      await s.page.click('#btn-login'); await waitApp(s.page);
+      ok(await flag(s.page) === '0', '체크를 빼고 로그인하면 "브라우저를 닫으면 로그아웃"으로 표시됨');
+      await s.page.reload(); await waitApp(s.page);
+      ok(await appShown(s.page), '새로고침해도 로그인 유지');
+      await s.page.click('a[href="./admin.html"]'); await waitApp(s.page);
+      ok(await appShown(s.page), '같은 창에서 발송 화면으로 이동해도 로그인 유지');
+      { const p2 = await s.ctx.newPage(); await p2.goto(s.page.url().replace('admin.html', 'list.html')); await waitApp(p2);
+        ok(await appShown(p2), '새 탭으로 계약 목록을 열어도 로그인된 상태(탭끼리 같은 로그인)'); await p2.close(); }
+      s = await restart(s, 'admin.html'); await waitLogin(s.page);
+      ok(await s.page.locator('#login').isVisible() && !(await appShown(s.page)) && !(await saved(s.page)), '브라우저를 껐다 켜면 로그아웃돼 있고, 저장된 로그인도 지워짐');
+      ok(!(await s.page.locator('#login-keep').isChecked()), '로그인 화면의 체크 해제 상태도 기억함');
+
+      // C. 틀린 비밀번호로는 선택이 바뀌지 않음
+      s.env.loginOk = false;
+      await s.page.check('#login-keep'); await fillLogin(s.page); await s.page.click('#btn-login');
+      await s.page.waitForFunction(() => document.getElementById('login-err').textContent.trim().length > 0, null, { timeout: 15000 });
+      ok(await flag(s.page) === '0', '체크하고 틀린 비밀번호로 실패하면 이전 선택(해제)이 그대로 남음');
+
+      // D. 다시 체크하고 로그인 → 원래대로 유지
+      s.env.loginOk = true;
+      await s.page.click('#btn-login'); await waitApp(s.page);
+      ok(await saved(s.page) && await flag(s.page) === null, '다시 체크하고 로그인하면 원래대로(유지) 저장');
+      s = await restart(s, 'list.html'); await waitApp(s.page);
+      ok(await appShown(s.page) && s.stats.errors.length === 0, '껐다 켜도 로그인 유지 · 페이지 오류 없음');
+      await s.ctx.close();
+
+      // E. 탭 두 개가 같은 로그인을 씀: 한 탭에서 로그아웃하면 다른 탭도 다시 열 때 로그아웃 (체크 해제 상태에서도)
+      s = await open(browser, 'admin.html', { gh: GH_OK, sb: 'up', loginOk: true });
+      await waitLogin(s.page); await s.page.uncheck('#login-keep'); await fillLogin(s.page);
+      await s.page.click('#btn-login'); await waitApp(s.page);
+      { const p2 = await s.ctx.newPage(); await p2.goto(s.page.url().replace('admin.html', 'list.html')); await waitApp(p2);
+        p2.once('dialog', d => d.accept()); await p2.click('#btn-logout'); await waitLogin(p2);
+        await s.page.reload(); await waitLogin(s.page);
+        ok(!(await appShown(s.page)), '목록 탭에서 로그아웃 → 발송 탭도 다시 열면 로그아웃돼 있음'); await p2.close(); }
+      await s.ctx.close();
+
+      // F. 로그인 버튼을 빠르게 여러 번 눌러도 로그인 요청은 한 번
+      s = await open(browser, 'admin.html', { gh: GH_OK, sb: 'up', loginOk: true });
+      await waitLogin(s.page); await fillLogin(s.page);
+      await s.page.evaluate(() => { const b = document.getElementById('btn-login'); b.click(); b.click(); b.click(); });
+      await waitApp(s.page); await s.page.waitForTimeout(500);
+      ok(s.stats.loginOk === 1, '로그인 버튼 연타 → 로그인 요청 1번');
+      await s.ctx.close();
+
+      // G. 쿠키를 쓸 수 없는 브라우저에서 체크를 빼고 로그인 → 화면 이동 때마다 로그아웃되지 않음
+      s = await open(browser, 'admin.html', { gh: GH_OK, sb: 'up', loginOk: true });
+      await s.ctx.addInitScript(() => Object.defineProperty(Document.prototype, 'cookie', { configurable: true, get() { return ''; }, set() {} }));
+      await s.page.reload(); await waitLogin(s.page);
+      await s.page.uncheck('#login-keep'); await fillLogin(s.page); await s.page.click('#btn-login'); await waitApp(s.page);
+      await s.page.goto(s.page.url().replace('admin.html', 'list.html')); await waitApp(s.page);
+      ok(await appShown(s.page) && await flag(s.page) === null, '쿠키가 막힌 브라우저: 체크를 빼도 화면 이동 때 로그아웃되지 않음(유지로 처리)');
+      await s.ctx.close();
+
+      // I·J. 배포 직후 몇 분간 옛 파일과 새 파일이 섞여도(브라우저 캐시) 로그인이 되고, 비밀번호가 주소에 찍히지 않음
+      let old = null;
+      try { const cp = require('child_process'); const g = f => cp.execSync('git show 93aedae:' + f, { cwd: ROOT, stdio: ['ignore', 'pipe', 'ignore'] }).toString();
+        old = { admin: g('admin.html'), list: g('list.html'), adminJs: g('js/admin.js'), listJs: g('js/list.js'), sb: g('js/supabase.js') }; } catch (e) { console.log('     (이전 버전 파일을 git 에서 못 읽어 I·J 생략)'); }
+      if (old) {
+        for (const [pg, js, oldJs] of [['admin.html', '/js/admin.js', old.adminJs], ['list.html', '/js/list.js', old.listJs]]) {
+          s = await open(browser, pg, { gh: GH_OK, sb: 'up', loginOk: true, override: { [js]: oldJs, '/js/supabase.js': old.sb } });
+          await waitLogin(s.page); await fillLogin(s.page); await s.page.click('#btn-login'); await waitApp(s.page);
+          ok(!s.stats.nav.some(u => /password=|email=/.test(u)) && s.stats.loginOk === 1 && s.stats.errors.length === 0, `${pg}: 새 화면 + 옛 스크립트 → 로그인됨 · 비밀번호가 주소에 안 찍힘`);
+          await s.ctx.close();
+          s = await open(browser, pg, { gh: GH_OK, sb: 'up', loginOk: true, override: { ['/' + pg]: pg === 'admin.html' ? old.admin : old.list } });
+          await waitLogin(s.page); await fillLogin(s.page); await s.page.click('#btn-login'); await waitApp(s.page);
+          ok(s.stats.loginOk === 1 && s.stats.errors.length === 0, `${pg}: 옛 화면 + 새 스크립트 → 로그인됨 · 페이지 오류 없음`);
+          await s.ctx.close();
+        }
+      }
+
+      // K. 로그인 요청에 서버가 끝내 답하지 않음 → 15초 뒤 다시 누를 수 있고, 다시 누르면 로그인됨
+      s = await open(browser, 'admin.html', { gh: GH_OK, sb: 'up', loginOk: true, loginHangFirst: true });
+      await waitLogin(s.page); await fillLogin(s.page); await s.page.click('#btn-login');
+      await s.page.waitForTimeout(2000);
+      ok(await s.page.locator('#btn-login').isDisabled(), '응답을 기다리는 동안 버튼은 잠김(중복 방지)');
+      await s.page.waitForFunction(() => !document.getElementById('btn-login').disabled, null, { timeout: 20000 });
+      ok((await s.page.locator('#login-err').innerText()).includes('다시 눌러'), '15초가 지나면 버튼이 다시 눌리고 "다시 눌러 주세요" 안내');
+      await s.page.click('#btn-login'); await waitApp(s.page);
+      ok(s.stats.loginOk === 1 && s.stats.errors.length === 0, '다시 누르면 로그인됨 · 페이지 오류 없음');
+      await s.ctx.close();
+
+      // H. 예전부터 로그인돼 있던 기기(이번 변경 전 저장된 로그인) → 그대로 유지
+      s = await open(browser, 'admin.html', { gh: GH_OK, sb: 'up', session: fakeSession(3600) }); await waitApp(s.page);
+      ok(await appShown(s.page), '이미 로그인돼 있던 기기는 다시 로그인할 필요 없음');
       await s.ctx.close();
     }
 
