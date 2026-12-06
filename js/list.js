@@ -50,7 +50,7 @@ $('btn-login').onclick = async () => {
 $('btn-logout').onclick = async () => {
   // 실수 로그아웃 방지 — 의도적으로만 (다시 로그인하려면 아이디·비번 필요)
   if (!confirm('로그아웃 하시겠습니까?\n다시 로그인하려면 아이디·비밀번호가 필요합니다.')) return;
-  await sb.auth.signOut();
+  await sb.auth.signOut({ scope: 'local' });   // 이 기기만 로그아웃 (admin.js 와 같은 이유)
   session = null;
   $('app').style.display='none'; $('btn-logout').style.display='none';
   $('login').style.display='block';

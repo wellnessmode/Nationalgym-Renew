@@ -19,6 +19,9 @@
 | admin(직원 발송) | https://wellnessmode.github.io/Nationalgym-Renew/admin.html |
 | list(KPI·검색·백업) | https://wellnessmode.github.io/Nationalgym-Renew/list.html |
 | GitHub 레포 | https://github.com/wellnessmode/nationalgym-renew |
+- **보고는 쉬운 말로, 질문에 대한 결론부터** (2026-12-06 명시 요청: "이해잘가게 쉽게설명해. … 해결한거야 만거야").
+  대표가 "됐어?"라고 물으면 첫 줄에 됐다/안 됐다/반만 됐다를 먼저 쓰고, 이유는 비유·일상어로 몇 줄만. 변수명·검토 건수·테스트 개수 같은 작업 내역은 묻지 않으면 빼거나 맨 뒤 한 줄로.
+  (직전 보고가 기술 설명·수치 위주로 길어 핵심 답을 못 찾게 만들었음)
 - 사용자 = 대표. 비개발자에 가깝지만 Supabase 콘솔에서 SQL 실행·계정 생성 정도는 직접 수행함. 그 이상의 기술 작업은 기대하지 말 것.
 
 ## ⚠️ 계정 두 개 — 항상 헷갈려함 (2026-09-21 명시 교정, 절대 섞지 말 것)

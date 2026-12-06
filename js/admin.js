@@ -141,7 +141,9 @@ $('btn-login').onclick = async () => {
 $('btn-logout').onclick = async () => {
   // 실수 로그아웃 방지 — 의도적으로만 (다시 로그인하려면 아이디·비번 필요)
   if (!confirm('로그아웃 하시겠습니까?\n다시 로그인하려면 아이디·비밀번호가 필요합니다.')) return;
-  await sb.auth.signOut(); session = null; showLogin();
+  // 이 기기만 로그아웃한다. 지점 계정을 여러 기기가 함께 쓰므로, 기본값(전 기기 로그아웃)이면
+  // 한 곳에서 로그아웃할 때 다른 기기까지 풀린다. (대표 결정 2026-12-06)
+  await sb.auth.signOut({ scope: 'local' }); session = null; showLogin();
 };
 $('t-type').onchange = refreshTemplate;
 $('branch').onchange = async () => { refreshTypeOptions(); renderItems(); await refreshTemplate(); };

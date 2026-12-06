@@ -69,6 +69,7 @@ async function open(browser, page_, { gh, sb, site, cache, session, viewport, no
     if (url.includes('.supabase.co/')) {
       const isProbe = url.includes('/auth/v1/health');
       if (url.includes('/auth/v1/token')) stats.sbAuth++;
+      if (url.includes('/auth/v1/logout')) (stats.logout = stats.logout || []).push(url);
       if (isProbe) stats.probe++;
       if (route.request().method() === 'OPTIONS') return route.fulfill({ status: 204, headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': '*' } });
       if (env.sb === 'dns') return route.abort('namenotresolved');
@@ -339,6 +340,20 @@ const sigBad = (lastRunUrl) => ({ lastSuccess: ago(20 * H), lastRunAt: ago(1 * H
     const box = await s.page.locator('#ng-ops-banner').boundingBox(), cont = await s.page.locator('.container').boundingBox();
     ok(box && box.width <= cont.width + 1 && box.y < 200, 'PC 폭에서도 컨테이너 안 상단에 배치');
     await s.ctx.close();
+
+    console.log('\n[12-a] 로그아웃은 이 기기만 (대표 결정 2026-12-06)');
+    for (const pg of ['admin.html', 'list.html']) {
+      s = await open(browser, pg, { gh: GH_OK, sb: 'up', session: fakeSession(3600) });
+      await s.page.waitForSelector('#app', { state: 'visible', timeout: 30000 });
+      s.page.once('dialog', d => d.accept());          // "로그아웃 하시겠습니까?" 확인창 → 확인
+      await s.page.click('#btn-logout');
+      await s.page.waitForSelector('#login', { state: 'visible', timeout: 15000 });
+      const lo = s.stats.logout || [];
+      const left = await s.page.evaluate(k => localStorage.getItem(k), SB_KEY);
+      ok(lo.length === 1 && /[?&]scope=local\b/.test(lo[0]) && left === null && s.stats.errors.length === 0,
+        `${pg}: 로그아웃 요청이 "이 기기만"(scope=local) · 이 기기의 로그인 정보 삭제 · 로그인 화면으로 돌아감`);
+      await s.ctx.close();
+    }
 
     console.log('\n[12] staff-ops.js 가 로드되지 않아도 기존대로 동작 (안전장치)');
     const ctx = await browser.newContext({ viewport: { width: 390, height: 844 } });
